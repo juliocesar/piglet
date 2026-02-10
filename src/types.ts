@@ -50,3 +50,13 @@ export interface DaemonEvent {
 }
 
 export type LogEvent = ChangeEvent | DaemonEvent
+
+export interface SearchResult {
+  guid: string
+  name: string
+  url: string | null
+  path: string
+  type: 'url' | 'folder'
+  name_hl: string
+  url_hl: string | null
+}

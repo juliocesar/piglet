@@ -1,14 +1,17 @@
 import { watch, type FSWatcher } from 'node:fs'
+import type Database from 'better-sqlite3'
 import { BOOKMARKS_DIR, BOOKMARKS_FILENAME, BOOKMARKS_PATH, DEBOUNCE_MS } from './config.js'
 import { readBookmarksFile, flattenBookmarks } from './bookmarks.js'
 import { diffSnapshots } from './diff.js'
 import { logEvent } from './logger.js'
+import { openDb, syncAll, applyEvents } from './db/index.js'
 import type { ChangeEvent, FlatBookmark } from './types.js'
 
 let previousChecksum: string | null = null
 let previousSnapshot: Map<string, FlatBookmark> = new Map()
 let watcher: FSWatcher | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let db: Database.Database | null = null
 
 function formatChange(event: ChangeEvent): string {
   const { operation, bookmark, changedFields } = event
@@ -27,6 +30,10 @@ async function handleChange(): Promise<void> {
 
   const current = flattenBookmarks(file)
   const events = diffSnapshots(previousSnapshot, current)
+
+  if (db && events.length > 0) {
+    applyEvents(db, events)
+  }
 
   for (const event of events) {
     await logEvent(event)
@@ -48,8 +55,8 @@ function debouncedChange(): void {
   }, DEBOUNCE_MS)
 }
 
-async function start(): Promise<void> {
-  console.log(`Piglet starting — watching ${BOOKMARKS_PATH}`)
+export async function start(): Promise<void> {
+  console.log(`Piglet daemon starting — watching ${BOOKMARKS_PATH}`)
 
   const file = await readBookmarksFile(BOOKMARKS_PATH)
   if (!file) {
@@ -59,6 +66,10 @@ async function start(): Promise<void> {
 
   previousChecksum = file.checksum
   previousSnapshot = flattenBookmarks(file)
+
+  db = openDb()
+  const synced = syncAll(db, previousSnapshot)
+  console.log(`Synced ${synced} bookmarks to index`)
 
   const count = previousSnapshot.size
   await logEvent({
@@ -86,6 +97,7 @@ function shutdown(): void {
   console.log('\nShutting down...')
   if (debounceTimer) clearTimeout(debounceTimer)
   if (watcher) watcher.close()
+  if (db) db.close()
 
   logEvent({
     timestamp: new Date().toISOString(),
@@ -98,8 +110,3 @@ function shutdown(): void {
 
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
-
-start().catch(err => {
-  console.error('Fatal error:', err)
-  process.exit(1)
-})

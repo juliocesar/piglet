@@ -1,11 +1,18 @@
 import { openDb, search, getStats } from './db/index.js'
 import type { SearchResult } from './types.js'
 
+const YELLOW = '\x1b[33m'
+const RESET = '\x1b[0m'
+
+function highlight(text: string): string {
+  return text.replaceAll('[', YELLOW).replaceAll(']', RESET)
+}
+
 function formatResult(result: SearchResult): string {
-  const lines = [`  ${result.name_hl}`]
+  const lines = [`  ${highlight(result.name_hl)}`]
 
   if (result.url_hl) {
-    lines.push(`  ${result.url_hl}`)
+    lines.push(`  ${highlight(result.url_hl)}`)
   }
 
   lines.push(`  ${result.path}`)

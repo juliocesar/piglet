@@ -1,4 +1,6 @@
-import { openDb, search, getStats } from './db/index.js'
+import { openDb, search, syncAll, getStats } from './db/index.js'
+import { readBookmarksFile, flattenBookmarks } from './bookmarks.js'
+import { BOOKMARKS_PATH } from './config.js'
 import type { SearchResult } from './types.js'
 
 const YELLOW = '\x1b[33m'
@@ -18,6 +20,24 @@ function formatResult(result: SearchResult): string {
   lines.push(`  ${result.path}`)
 
   return lines.join('\n')
+}
+
+export async function reindex(): Promise<void> {
+  const file = await readBookmarksFile(BOOKMARKS_PATH)
+  if (!file) {
+    console.error('Could not read bookmarks file.')
+    process.exit(1)
+  }
+
+  const snapshot = flattenBookmarks(file)
+  const db = openDb()
+
+  try {
+    const count = syncAll(db, snapshot)
+    console.log(`Reindexed ${count} bookmarks.`)
+  } finally {
+    db.close()
+  }
 }
 
 export interface RunOptions {

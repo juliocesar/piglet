@@ -117,18 +117,37 @@ export function search(
 
   params.push(limit)
 
-  const sql = `
+  const orderByDate = opts.orderBy === 'date'
+
+  const sql = orderByDate
+    ? `
+    SELECT * FROM (
+      SELECT b.guid, b.name, b.url, b.path, b.type,
+             highlight(bookmarks_fts, 0, '[', ']') AS name_hl,
+             highlight(bookmarks_fts, 1, '[', ']') AS url_hl,
+             b.date_added
+      FROM bookmarks_fts
+      JOIN bookmarks b ON b.rowid = bookmarks_fts.rowid
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY b.date_added DESC
+      LIMIT ?
+    ) ORDER BY date_added ASC`
+    : `
     SELECT b.guid, b.name, b.url, b.path, b.type,
            highlight(bookmarks_fts, 0, '[', ']') AS name_hl,
            highlight(bookmarks_fts, 1, '[', ']') AS url_hl
     FROM bookmarks_fts
     JOIN bookmarks b ON b.rowid = bookmarks_fts.rowid
     WHERE ${conditions.join(' AND ')}
-    ORDER BY ${opts.orderBy === 'date' ? 'b.date_added ASC' : 'rank'}
+    ORDER BY rank
     LIMIT ?
   `
 
   return db.prepare(sql).all(...params) as SearchResult[]
+}
+
+export function rebuildFts(db: Database.Database): void {
+  db.exec("INSERT INTO bookmarks_fts(bookmarks_fts) VALUES('rebuild')")
 }
 
 export function getStats(db: Database.Database): { total: number; urls: number; folders: number } {

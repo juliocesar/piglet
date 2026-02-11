@@ -4,7 +4,7 @@ import { BOOKMARKS_DIR, BOOKMARKS_FILENAME, BOOKMARKS_PATH, DEBOUNCE_MS } from '
 import { readBookmarksFile, flattenBookmarks } from './bookmarks.js'
 import { diffSnapshots } from './diff.js'
 import { logEvent } from './logger.js'
-import { openDb, syncAll, applyEvents } from './db/index.js'
+import { openDb, syncAll, rebuildFts, applyEvents } from './db/index.js'
 import type { ChangeEvent, FlatBookmark } from './types.js'
 
 let previousChecksum: string | null = null
@@ -69,6 +69,7 @@ export async function start(): Promise<void> {
 
   db = openDb()
   const synced = syncAll(db, previousSnapshot)
+  rebuildFts(db)
   console.log(`Synced ${synced} bookmarks to index`)
 
   const count = previousSnapshot.size

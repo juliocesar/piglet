@@ -1,4 +1,4 @@
-import { openDb, search, syncAll, getStats } from './db/index.js'
+import { openDb, search, syncAll, rebuildFts, getStats } from './db/index.js'
 import { readBookmarksFile, flattenBookmarks } from './bookmarks.js'
 import { BOOKMARKS_PATH } from './config.js'
 import type { SearchResult } from './types.js'
@@ -34,6 +34,7 @@ export async function reindex(): Promise<void> {
 
   try {
     const count = syncAll(db, snapshot)
+    rebuildFts(db)
     console.log(`Reindexed ${count} bookmarks.`)
   } finally {
     db.close()

@@ -20,16 +20,22 @@ function formatResult(result: SearchResult): string {
   return lines.join('\n')
 }
 
-export function run(query: string): void {
+export interface RunOptions {
+  byDate?: boolean
+}
+
+export function run(query: string, opts: RunOptions = {}): void {
   if (!query.trim()) {
-    console.error('Usage: piglet <query>')
+    console.error('Usage: piglet [--by-date] <query>')
     process.exit(1)
   }
 
   const db = openDb()
 
   try {
-    const results = search(db, query)
+    const results = search(db, query, {
+      orderBy: opts.byDate ? 'date' : 'relevance',
+    })
 
     if (results.length === 0) {
       console.log(`No bookmarks found for "${query}"`)

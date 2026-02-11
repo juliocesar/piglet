@@ -93,6 +93,7 @@ export interface SearchOptions {
   limit?: number
   type?: 'url' | 'folder'
   path?: string
+  orderBy?: 'relevance' | 'date'
 }
 
 export function search(
@@ -123,7 +124,7 @@ export function search(
     FROM bookmarks_fts
     JOIN bookmarks b ON b.rowid = bookmarks_fts.rowid
     WHERE ${conditions.join(' AND ')}
-    ORDER BY rank
+    ORDER BY ${opts.orderBy === 'date' ? 'b.date_added ASC' : 'rank'}
     LIMIT ?
   `
 

@@ -102,7 +102,7 @@ export interface RunOptions {
 
 export function run(query: string, opts: RunOptions = {}): void {
   if (!query.trim()) {
-    console.error('Usage: piglet [--by-date] <query>')
+    console.error('Usage: piglet [--by-relevance] <query>')
     process.exit(1)
   }
 

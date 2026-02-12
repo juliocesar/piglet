@@ -59,4 +59,5 @@ export interface SearchResult {
   type: 'url' | 'folder'
   name_hl: string
   url_hl: string | null
+  date_added?: string
 }

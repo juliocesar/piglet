@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DB_PATH } from '../config.js'
 import { initializeSchema } from './schema.js'
+import { hasFuzzyMatch, maxEditDistance, fuzzyHighlight } from '../fuzzy.js'
 import type { ChangeEvent, FlatBookmark, SearchResult } from '../types.js'
 
 export function openDb(path: string = DB_PATH): Database.Database {
@@ -11,6 +12,12 @@ export function openDb(path: string = DB_PATH): Database.Database {
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
   initializeSchema(db)
+
+  db.function('fuzzy_match', { deterministic: true }, (text: unknown, term: unknown) => {
+    if (typeof text !== 'string' || typeof term !== 'string') return 0
+    return hasFuzzyMatch(text, term) ? 1 : 0
+  })
+
   return db
 }
 
@@ -102,48 +109,113 @@ export function search(
   opts: SearchOptions = {},
 ): SearchResult[] {
   const limit = opts.limit ?? 20
-  const conditions: string[] = ['bookmarks_fts MATCH ?']
-  const params: (string | number)[] = [query]
+  const orderByDate = opts.orderBy === 'date'
+  const terms = query.trim().split(/\s+/).map(t => t.replace(/[*"+\-()^{}]/g, '')).filter(Boolean)
+  const needsFuzzy = terms.some(t => maxEditDistance(t.length) > 0)
+
+  // --- Phase 1: FTS exact match ---
+  const ftsConditions: string[] = ['bookmarks_fts MATCH ?']
+  const ftsParams: (string | number)[] = [query]
 
   if (opts.type) {
-    conditions.push('b.type = ?')
-    params.push(opts.type)
+    ftsConditions.push('b.type = ?')
+    ftsParams.push(opts.type)
   }
 
   if (opts.path) {
-    conditions.push("b.path LIKE ? || '%'")
-    params.push(opts.path)
+    ftsConditions.push("b.path LIKE ? || '%'")
+    ftsParams.push(opts.path)
   }
 
-  params.push(limit)
+  ftsParams.push(limit)
 
-  const orderByDate = opts.orderBy === 'date'
-
-  const sql = orderByDate
-    ? `
-    SELECT * FROM (
-      SELECT b.guid, b.name, b.url, b.path, b.type,
-             highlight(bookmarks_fts, 0, '[', ']') AS name_hl,
-             highlight(bookmarks_fts, 1, '[', ']') AS url_hl,
-             b.date_added
-      FROM bookmarks_fts
-      JOIN bookmarks b ON b.rowid = bookmarks_fts.rowid
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY b.date_added DESC
-      LIMIT ?
-    ) ORDER BY date_added ASC`
-    : `
+  const ftsSql = `
     SELECT b.guid, b.name, b.url, b.path, b.type,
            highlight(bookmarks_fts, 0, '[', ']') AS name_hl,
-           highlight(bookmarks_fts, 1, '[', ']') AS url_hl
+           highlight(bookmarks_fts, 1, '[', ']') AS url_hl,
+           b.date_added
     FROM bookmarks_fts
     JOIN bookmarks b ON b.rowid = bookmarks_fts.rowid
-    WHERE ${conditions.join(' AND ')}
-    ORDER BY rank
+    WHERE ${ftsConditions.join(' AND ')}
+    ORDER BY ${orderByDate ? 'b.date_added DESC' : 'rank'}
     LIMIT ?
   `
 
-  return db.prepare(sql).all(...params) as SearchResult[]
+  const ftsResults = db.prepare(ftsSql).all(...ftsParams) as SearchResult[]
+
+  if (!needsFuzzy) {
+    if (orderByDate) ftsResults.reverse()
+    return ftsResults
+  }
+
+  if (!orderByDate && ftsResults.length >= limit) return ftsResults
+
+  // --- Phase 2: Fuzzy supplement ---
+  const ftsGuids = new Set(ftsResults.map(r => r.guid))
+  const textExpr = "b.name || ' ' || COALESCE(b.url, '') || ' ' || b.path"
+  const fuzzyConditions: string[] = []
+  const fuzzyParams: (string | number)[] = []
+
+  for (const term of terms) {
+    if (maxEditDistance(term.length) > 0) {
+      fuzzyConditions.push(`fuzzy_match(${textExpr}, ?) = 1`)
+      fuzzyParams.push(term)
+    } else {
+      fuzzyConditions.push(`INSTR(LOWER(${textExpr}), LOWER(?)) > 0`)
+      fuzzyParams.push(term)
+    }
+  }
+
+  if (ftsGuids.size > 0) {
+    fuzzyConditions.push(`b.guid NOT IN (${[...ftsGuids].map(() => '?').join(',')})`)
+    fuzzyParams.push(...ftsGuids)
+  }
+
+  if (opts.type) {
+    fuzzyConditions.push('b.type = ?')
+    fuzzyParams.push(opts.type)
+  }
+
+  if (opts.path) {
+    fuzzyConditions.push("b.path LIKE ? || '%'")
+    fuzzyParams.push(opts.path)
+  }
+
+  const fuzzyLimit = orderByDate ? limit : limit - ftsResults.length
+  fuzzyParams.push(fuzzyLimit)
+
+  const fuzzySql = `
+    SELECT b.guid, b.name, b.url, b.path, b.type,
+           b.name AS name_hl, b.url AS url_hl, b.date_added
+    FROM bookmarks b
+    WHERE ${fuzzyConditions.join(' AND ')}
+    ORDER BY b.date_added DESC
+    LIMIT ?
+  `
+
+  const fuzzyResults = db.prepare(fuzzySql).all(...fuzzyParams) as SearchResult[]
+
+  if (fuzzyResults.length === 0) {
+    if (orderByDate) ftsResults.reverse()
+    return ftsResults
+  }
+
+  for (const r of fuzzyResults) {
+    r.name_hl = fuzzyHighlight(r.name, terms)
+    if (r.url) r.url_hl = fuzzyHighlight(r.url, terms)
+  }
+
+  if (orderByDate) {
+    const all = [...ftsResults, ...fuzzyResults]
+    all.sort((a, b) => {
+      const da = a.date_added ?? ''
+      const db2 = b.date_added ?? ''
+      return da > db2 ? -1 : da < db2 ? 1 : 0
+    })
+    return all.slice(0, limit).reverse()
+  }
+
+  return [...ftsResults, ...fuzzyResults.slice(0, limit - ftsResults.length)]
 }
 
 export function rebuildFts(db: Database.Database): void {

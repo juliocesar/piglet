@@ -110,12 +110,16 @@ export function search(
 ): SearchResult[] {
   const limit = opts.limit ?? 20
   const orderByDate = opts.orderBy === 'date'
-  const terms = query.trim().split(/\s+/).map(t => t.replace(/[*"+\-()^{}]/g, '')).filter(Boolean)
+  const terms = query.trim().split(/\s+/).map(t => t.replace(/[*"+\-()^{}:#]/g, '')).filter(Boolean)
   const needsFuzzy = terms.some(t => maxEditDistance(t.length) > 0)
+
+  if (terms.length === 0) return []
+
+  const ftsQuery = terms.map(t => `"${t}"`).join(' ')
 
   // --- Phase 1: FTS exact match ---
   const ftsConditions: string[] = ['bookmarks_fts MATCH ?']
-  const ftsParams: (string | number)[] = [query]
+  const ftsParams: (string | number)[] = [ftsQuery]
 
   if (opts.type) {
     ftsConditions.push('b.type = ?')

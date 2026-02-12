@@ -17,7 +17,12 @@ function formatResult(result: SearchResult): string {
     lines.push(`  ${highlight(result.url_hl)}`)
   }
 
-  lines.push(`  ${result.path}`)
+  const parentPath = result.path.endsWith(result.name)
+    ? result.path.slice(0, -(result.name.length + 1))
+    : result.path
+  if (parentPath) {
+    lines.push(`  ${parentPath}`)
+  }
 
   return lines.join('\n')
 }

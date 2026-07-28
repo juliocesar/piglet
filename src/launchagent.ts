@@ -69,13 +69,32 @@ function launchctl(args: string[]): boolean {
   }
 }
 
-function isLoaded(): boolean {
+type AgentState =
+  | { loaded: false }
+  | { loaded: true; pid: number | null; lastExitStatus: number }
+
+// `launchctl list` prints "<pid>\t<last exit status>\t<label>". A crash-looping
+// agent stays listed with pid "-" and a non-zero status, so presence in the
+// list alone does not mean it is running.
+function agentState(): AgentState {
   try {
     const out = execFileSync('launchctl', ['list'], { encoding: 'utf8' })
-    return out.includes(LABEL)
+    const line = out.split('\n').find((l) => l.endsWith(`\t${LABEL}`))
+    if (!line) return { loaded: false }
+
+    const [pid, exitStatus] = line.split('\t')
+    return {
+      loaded: true,
+      pid: pid === '-' ? null : Number(pid),
+      lastExitStatus: Number(exitStatus) || 0,
+    }
   } catch {
-    return false
+    return { loaded: false }
   }
+}
+
+function isLoaded(): boolean {
+  return agentState().loaded
 }
 
 export function install(): void {
@@ -113,21 +132,19 @@ export function uninstall(): void {
 }
 
 export function status(): void {
-  if (isLoaded()) {
-    let pid = ''
-    try {
-      const out = execFileSync('launchctl', ['list'], { encoding: 'utf8' })
-      const line = out.split('\n').find((l) => l.includes(LABEL))
-      if (line) {
-        const first = line.trim().split(/\s+/)[0]
-        if (first && first !== '-') pid = ` (PID ${first})`
-      }
-    } catch {
-      // ignore — we already know it's loaded
-    }
-    console.log(`Watcher: running${pid}`)
-  } else {
+  const state = agentState()
+
+  if (!state.loaded) {
     console.log('Watcher: not running  (run "piglet install" to start it)')
+  } else if (state.pid !== null) {
+    console.log(`Watcher: running (PID ${state.pid})`)
+  } else {
+    // Registered but with no process: KeepAlive is restarting it in a loop.
+    console.log(
+      `Watcher: NOT running (last exit status ${state.lastExitStatus})
+         The agent is registered but crashing on start. Check ${STDERR_LOG},
+         then re-run "piglet install" to point it at the current build.`,
+    )
   }
 
   const db = openDb()

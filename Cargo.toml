@@ -1,5 +1,5 @@
 [package]
-name = "piglet"
+name = "piglet-cli"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.99.1"
@@ -10,6 +10,14 @@ readme = "README.md"
 keywords = ["chrome", "bookmarks", "search", "cli", "fts5"]
 categories = ["command-line-utilities"]
 include = ["/src/**", "/tests/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
+
+# The crate is piglet-cli because `piglet` was taken on crates.io. Everything else is called piglet.
+[lib]
+name = "piglet"
+
+[[bin]]
+name = "piglet"
+path = "src/main.rs"
 
 [dependencies]
 aes = "0.9"

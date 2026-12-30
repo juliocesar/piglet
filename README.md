@@ -38,6 +38,13 @@ curl -fsSL https://raw.githubusercontent.com/juliocesar/piglet/main/install.sh |
 Set `PIGLET_INSTALL_DIR` to install somewhere else, or `PIGLET_VERSION` (such as
 `v0.2.0`) to pick a release.
 
+Or with Cargo. The crate is `piglet-cli`, and the command it installs is `piglet`:
+
+```sh
+cargo binstall piglet-cli         # downloads the prebuilt binary
+cargo install piglet-cli --locked # compiles it
+```
+
 Or from source, which needs [rustup](https://rustup.rs) and the Xcode Command Line Tools:
 
 ```sh

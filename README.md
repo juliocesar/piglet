@@ -89,6 +89,7 @@ Results are line-oriented and easy to read (and to pipe):
 ```
 
 Each hit shows the bookmark name, its URL, the parent folder, and when you added it.
+A search shows up to 20 hits: the newest ones, or the best matches with `--by-relevance`.
 In a terminal, matches are highlighted. Set `NO_COLOR` to turn that off. Case and accents
 do not matter.
 
@@ -115,6 +116,12 @@ piglet unlock
 macOS asks whether piglet may read the browser's storage password from your Keychain.
 Enter your login password and choose **Always Allow**, because **Allow** only works once.
 
+Each browser has its own password, so unlock another one by passing its file:
+
+```sh
+piglet unlock --file ~/Library/Application\ Support/BraveSoftware/Brave-Browser/Default/Bookmarks
+```
+
 **That password also protects the logins and cookies saved in the browser.** Piglet only
 uses it to decrypt the bookmarks, and never prints or stores it. What it decrypts goes into
 the same local index as before, which is not encrypted.
@@ -123,10 +130,10 @@ the same local index as before, which is not encrypted.
   get stuck on it. While locked, searches use what was indexed before and print a warning.
 - macOS remembers the exact build you approved, so run `piglet unlock` again after an
   upgrade.
-- To take the permission back, open Keychain Access, find `Chrome Safe Storage`, and remove
-  piglet under Access Control.
-- This works for Chrome, Chromium and Brave, with `--file` for all but Chrome's default
-  profile. For any other browser, piglet can only read the plain file.
+- To take the permission back, open Keychain Access, find `Chrome Safe Storage` (or
+  `Brave Safe Storage`, `Chromium Safe Storage`), and remove piglet under Access Control.
+- This works for Chrome, Chromium and Brave. For any other browser, piglet can only read
+  the plain file.
 - Bookmarks that Chrome keeps in a separate account file (`AccountBookmarks`) are not
   searched.
 
@@ -165,14 +172,35 @@ Indexes only hold copies of what is in the bookmarks files, so they are safe to 
 ## Upgrading from 0.1
 
 Version 0.1 was a Node package with a background watcher. The new version picks up its
-index and does not need the watcher, so remove that by hand:
+index and does not need the watcher, so remove that and the old package by hand:
 
 ```sh
 launchctl bootout gui/$(id -u)/com.juliocesar.piglet
 rm ~/Library/LaunchAgents/com.juliocesar.piglet.plist
+npm uninstall -g @julio_ody/piglet
 ```
 
 Its logs in `~/Library/Logs/Piglet/` are no longer written, and you can delete them.
+
+## Development
+
+```sh
+cargo run --release -- react                # try a build
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
+
+Pass `--db <path>` to try something without touching your real index, and `--file <path>`
+to read an invented bookmarks file.
+
+- **Never commit real bookmarks**, or anything taken from them. Test fixtures are invented.
+- Each source file opens with a comment that says what it is for. Every path piglet uses is
+  in `src/paths.rs`, and only `src/keychain.rs` touches the Keychain.
+- Tests must not put an encrypted file in a known browser's folder, because piglet would
+  then read your real Keychain.
+- To release, raise the version in `Cargo.toml` and push a matching tag, such as `v0.2.1`.
+  That publishes to GitHub Releases, Homebrew and crates.io.
 
 ## License
 

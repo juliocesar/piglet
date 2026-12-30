@@ -95,6 +95,8 @@ pub enum SourceError {
     Missing(PathBuf),
     /// The OS refused access. On macOS this is usually the missing Full Disk Access permission.
     Blocked(PathBuf),
+    /// Chrome keeps its bookmarks in an encrypted file instead, and has deleted this one or stopped updating it.
+    Superseded(PathBuf),
     Invalid(PathBuf, String),
     Io(PathBuf, String),
 }
@@ -104,6 +106,7 @@ impl fmt::Display for SourceError {
         match self {
             SourceError::Missing(path) => write!(f, "no bookmarks file at {}", path.display()),
             SourceError::Blocked(path) => write!(f, "not allowed to read {}", path.display()),
+            SourceError::Superseded(path) => write!(f, "Chrome no longer updates {}", path.display()),
             SourceError::Invalid(path, why) => write!(f, "{} is not a Chrome bookmarks file: {why}", path.display()),
             SourceError::Io(path, why) => write!(f, "could not read {}: {why}", path.display()),
         }

@@ -1,12 +1,18 @@
 //! Reads Chrome's Bookmarks file into a flat list of bookmarks. Knows nothing about the index.
+//!
+//! Chrome also writes an encrypted copy, `EncryptedBookmarks2`, and has a mode that deletes the plain file and keeps
+//! only that one (`BookmarkEncryptionStage` in Chromium). Piglet cannot read it, only notice that it took over.
 
 use crate::model::{Bookmark, Fingerprint, Kind, MARK_END, MARK_START, SourceError};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+/// Chrome saves both files together, so a gap this long means it stopped writing the plain one.
+const SUPERSEDED_AFTER: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Deserialize)]
 struct File {
@@ -52,9 +58,28 @@ pub fn fingerprint(path: &Path) -> Result<Fingerprint, SourceError> {
     })
 }
 
-/// Whether the file can be opened, without reading it.
-pub fn check_readable(path: &Path) -> Result<(), SourceError> {
-    fs::File::open(path).map(drop).map_err(|err| source_error(path, &err))
+/// Whether the file can be opened and is one Chrome still updates, without reading it.
+pub fn check(path: &Path) -> Result<(), SourceError> {
+    fs::File::open(path).map_err(|err| source_error(path, &err))?;
+    if is_superseded(path) {
+        return Err(SourceError::Superseded(path.to_owned()));
+    }
+    Ok(())
+}
+
+/// Whether Chrome kept saving the encrypted copy after it last saved this file.
+pub fn is_superseded(path: &Path) -> bool {
+    let saved = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let encrypted = encrypted_copy(path).as_deref().and_then(saved);
+    match (saved(path), encrypted) {
+        (Some(plain), Some(encrypted)) => encrypted.duration_since(plain).is_ok_and(|gap| gap > SUPERSEDED_AFTER),
+        _ => false,
+    }
+}
+
+/// `None` for files Chrome does not pair with an encrypted one, such as a backup passed by hand.
+fn encrypted_copy(path: &Path) -> Option<PathBuf> {
+    (path.file_name()? == "Bookmarks").then(|| path.with_file_name("EncryptedBookmarks2"))
 }
 
 /// Every bookmark and folder in the file, parents before children, with one entry per guid.
@@ -121,6 +146,9 @@ fn last_per_guid(bookmarks: Vec<Bookmark>) -> Vec<Bookmark> {
 
 fn source_error(path: &Path, err: &io::Error) -> SourceError {
     match err.kind() {
+        ErrorKind::NotFound if encrypted_copy(path).is_some_and(|copy| copy.exists()) => {
+            SourceError::Superseded(path.to_owned())
+        }
         ErrorKind::NotFound => SourceError::Missing(path.to_owned()),
         // Covers both EPERM, which macOS privacy controls return, and EACCES, which file modes return.
         ErrorKind::PermissionDenied => SourceError::Blocked(path.to_owned()),

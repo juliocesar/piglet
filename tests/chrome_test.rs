@@ -7,6 +7,7 @@ use piglet::chrome;
 use piglet::model::{Kind, SourceError};
 use serde_json::json;
 use std::fs;
+use std::time::Duration;
 
 #[test]
 fn flattens_with_paths_and_parents() {
@@ -68,6 +69,38 @@ fn strips_highlight_markers_and_keeps_the_last_of_a_repeated_guid() {
     assert_eq!(same[0].name, "Second");
     assert_eq!(same[0].path, "other/Second");
     assert_eq!(same[0].url.as_deref(), Some("https://b.test/"));
+}
+
+#[test]
+fn notices_when_chrome_only_updates_the_encrypted_copy() {
+    let dir = TempDir::new();
+    let (source, encrypted) = (dir.join("Bookmarks"), dir.join("EncryptedBookmarks2"));
+    write_source(&source, &file(vec![]));
+    assert_eq!(chrome::check(&source), Ok(()), "no encrypted copy");
+
+    let saved = fs::metadata(&source)
+        .and_then(|meta| meta.modified())
+        .expect("modified");
+    fs::write(&encrypted, "v10").expect("write");
+    let save_encrypted = |minutes: u64| {
+        let handle = fs::OpenOptions::new().write(true).open(&encrypted).expect("open");
+        handle
+            .set_modified(saved + Duration::from_secs(minutes * 60))
+            .expect("set modified time");
+    };
+    save_encrypted(1);
+    assert_eq!(chrome::check(&source), Ok(()), "saved together");
+    save_encrypted(61);
+    assert_eq!(chrome::check(&source), Err(SourceError::Superseded(source.clone())));
+    assert!(chrome::read(&source).is_ok(), "what is left is still readable");
+
+    fs::remove_file(&source).expect("remove");
+    assert_eq!(
+        chrome::fingerprint(&source),
+        Err(SourceError::Superseded(source.clone()))
+    );
+    let backup = dir.join("Bookmarks.bak");
+    assert_eq!(chrome::fingerprint(&backup), Err(SourceError::Missing(backup.clone())));
 }
 
 #[test]

@@ -111,3 +111,15 @@ fn a_missing_file_is_named() {
     let out = unreadable(&SourceError::Missing("/no/Bookmarks".into()), &Coverage::Empty, &now());
     assert!(out.contains("/no/Bookmarks") && out.contains("--file <path>"), "{out}");
 }
+
+#[test]
+fn a_locked_file_says_how_to_unlock_it() {
+    let locked = SourceError::Locked("/x".into());
+    let expected = "\
+warning: your browser now encrypts its bookmarks, and piglet is not allowed to decrypt them.
+         Results are from the last sync on Dec 31, 2024 and may be missing newer ones.
+         Run `piglet unlock` to allow it. macOS asks for this again after each upgrade of piglet.
+";
+    let synced = Coverage::SyncedAt(now().timestamp_millis());
+    assert_eq!(unreadable(&locked, &synced, &now()), expected);
+}

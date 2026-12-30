@@ -1,9 +1,10 @@
 //! Reads Chrome's Bookmarks file into a flat list of bookmarks. Knows nothing about the index.
 //!
 //! Chrome also writes an encrypted copy, `EncryptedBookmarks2`, and has a mode that deletes the plain file and keeps
-//! only that one (`BookmarkEncryptionStage` in Chromium). Piglet cannot read it, only notice that it took over.
+//! only that one (`BookmarkEncryptionStage` in Chromium). Both hold the same JSON.
 
-use crate::model::{Bookmark, Fingerprint, Kind, MARK_END, MARK_START, SourceError};
+use crate::decrypt::decrypt_json;
+use crate::model::{Bookmark, Fingerprint, KeyError, Kind, MARK_END, MARK_START, SourceError};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -12,7 +13,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Chrome saves both files together, so a gap this long means it stopped writing the plain one.
-const SUPERSEDED_AFTER: Duration = Duration::from_secs(60 * 60);
+const ABANDONED_AFTER: Duration = Duration::from_secs(60);
+
+/// The file that holds a browser's newest bookmarks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub path: PathBuf,
+    pub encrypted: bool,
+}
 
 #[derive(Deserialize)]
 struct File {
@@ -58,23 +66,47 @@ pub fn fingerprint(path: &Path) -> Result<Fingerprint, SourceError> {
     })
 }
 
-/// Whether the file can be opened and is one Chrome still updates, without reading it.
-pub fn check(path: &Path) -> Result<(), SourceError> {
-    fs::File::open(path).map_err(|err| source_error(path, &err))?;
-    if is_superseded(path) {
-        return Err(SourceError::Superseded(path.to_owned()));
+impl Source {
+    /// Why the file cannot be read when its password is not available.
+    pub fn locked_by(&self, err: KeyError) -> SourceError {
+        match err {
+            KeyError::Locked => SourceError::Locked(self.path.clone()),
+            KeyError::Unknown => SourceError::Unsupported(self.path.clone()),
+        }
     }
-    Ok(())
 }
 
-/// Whether Chrome kept saving the encrypted copy after it last saved this file.
-pub fn is_superseded(path: &Path) -> bool {
-    let saved = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    let encrypted = encrypted_copy(path).as_deref().and_then(saved);
-    match (saved(path), encrypted) {
-        (Some(plain), Some(encrypted)) => encrypted.duration_since(plain).is_ok_and(|gap| gap > SUPERSEDED_AFTER),
-        _ => false,
+/// The encrypted file, when there is one, whether or not the plain one is still updated.
+pub fn encrypted_source(plain: &Path) -> Option<Source> {
+    let path = encrypted_copy(plain).filter(|path| path.exists())?;
+    Some(Source { path, encrypted: true })
+}
+
+/// The plain file for as long as the browser updates it, because reading that one needs no password.
+pub fn current_source(plain: &Path) -> Source {
+    let saved = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified());
+    if let Some(encrypted) = encrypted_source(plain)
+        && let Ok(encrypted_saved) = saved(&encrypted.path)
+    {
+        let abandoned = match saved(plain) {
+            Ok(plain_saved) => encrypted_saved
+                .duration_since(plain_saved)
+                .is_ok_and(|gap| gap > ABANDONED_AFTER),
+            Err(err) => err.kind() == ErrorKind::NotFound,
+        };
+        if abandoned {
+            return encrypted;
+        }
     }
+    Source {
+        path: plain.to_owned(),
+        encrypted: false,
+    }
+}
+
+/// Whether the file can be opened, without reading it.
+pub fn check_readable(path: &Path) -> Result<(), SourceError> {
+    fs::File::open(path).map(drop).map_err(|err| source_error(path, &err))
 }
 
 /// `None` for files Chrome does not pair with an encrypted one, such as a backup passed by hand.
@@ -83,10 +115,18 @@ fn encrypted_copy(path: &Path) -> Option<PathBuf> {
 }
 
 /// Every bookmark and folder in the file, parents before children, with one entry per guid.
-pub fn read(path: &Path) -> Result<Vec<Bookmark>, SourceError> {
-    let bytes = fs::read(path).map_err(|err| source_error(path, &err))?;
-    let file: File =
-        serde_json::from_slice(&bytes).map_err(|err| SourceError::Invalid(path.to_owned(), err.to_string()))?;
+/// Asks for the password only when the file is encrypted and could be read.
+pub fn read(
+    source: &Source,
+    password: impl FnOnce() -> Result<Vec<u8>, KeyError>,
+) -> Result<Vec<Bookmark>, SourceError> {
+    let path = || source.path.clone();
+    let mut json = fs::read(&source.path).map_err(|err| source_error(&source.path, &err))?;
+    if source.encrypted {
+        let password = password().map_err(|err| source.locked_by(err))?;
+        json = decrypt_json(&json, &password).ok_or_else(|| SourceError::Undecryptable(path()))?;
+    }
+    let file: File = serde_json::from_slice(&json).map_err(|err| SourceError::Invalid(path(), err.to_string()))?;
 
     let mut flat = Vec::new();
     let roots = [
@@ -146,9 +186,6 @@ fn last_per_guid(bookmarks: Vec<Bookmark>) -> Vec<Bookmark> {
 
 fn source_error(path: &Path, err: &io::Error) -> SourceError {
     match err.kind() {
-        ErrorKind::NotFound if encrypted_copy(path).is_some_and(|copy| copy.exists()) => {
-            SourceError::Superseded(path.to_owned())
-        }
         ErrorKind::NotFound => SourceError::Missing(path.to_owned()),
         // Covers both EPERM, which macOS privacy controls return, and EACCES, which file modes return.
         ErrorKind::PermissionDenied => SourceError::Blocked(path.to_owned()),

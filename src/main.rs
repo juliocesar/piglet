@@ -1,7 +1,8 @@
 //! Command line entry point: arguments, dispatch and printing.
 
 use chrono::{DateTime, Local};
-use piglet::model::{Order, SourceError, Stats};
+use piglet::keychain::{self, Prompt};
+use piglet::model::{KeyError, Order, SourceError, Stats};
 use piglet::render::{self, Coverage, Status};
 use piglet::store::{Store, StoreError};
 use piglet::sync::{self, Outcome};
@@ -22,6 +23,7 @@ Usage:
   piglet search <query...>     Same, for a query that starts with a command name
   piglet status                Show the bookmarks file, whether it is readable, and the index
   piglet reindex               Rebuild the index from the bookmarks file
+  piglet unlock                Let piglet decrypt the bookmarks, when the browser encrypts them
 
 Options:
   --by-date                    Newest last (default)
@@ -39,6 +41,7 @@ enum Command {
     Search,
     Status,
     Reindex,
+    Unlock,
     Version,
     Help,
 }
@@ -67,6 +70,7 @@ fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 "search" => Some(Command::Search),
                 "status" => Some(Command::Status),
                 "reindex" => Some(Command::Reindex),
+                "unlock" => Some(Command::Unlock),
                 _ => None,
             };
             if !only_words && command.is_none() && words.is_empty() && named.is_some() {
@@ -109,11 +113,11 @@ fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let query = words.join(" ");
     match command {
         Command::Search if query.trim().is_empty() => return Err(USAGE.to_owned()),
-        Command::Status | Command::Reindex if !words.is_empty() => {
-            let name = if command == Command::Status {
-                "status"
-            } else {
-                "reindex"
+        Command::Status | Command::Reindex | Command::Unlock if !words.is_empty() => {
+            let name = match command {
+                Command::Status => "status",
+                Command::Reindex => "reindex",
+                _ => "unlock",
             };
             return Err(format!(
                 "{name} takes no words. To search for them: piglet search {name} {query}"
@@ -130,8 +134,18 @@ fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     })
 }
 
+/// What `piglet unlock` says before macOS opens its dialog.
+const UNLOCK_NOTICE: &str = "\
+macOS will now ask whether piglet may read your browser's storage password.
+That password decrypts the bookmarks, and also the browser's saved logins and cookies.
+Piglet only uses it for the bookmarks, and never stores it.
+
+Enter your login password and choose \"Always Allow\". \"Allow\" only works once.
+";
+
 /// Where to read from, where the index is, and what time it is.
 struct Context {
+    /// The browser's plain Bookmarks file, whether or not it still updates that one.
     source: PathBuf,
     index: PathBuf,
     now: DateTime<Local>,
@@ -155,11 +169,16 @@ impl Context {
     /// Fails when neither the file nor an index exists, before an index is created for a mistyped path.
     fn open(&self) -> Result<Store, String> {
         if !self.index.exists()
-            && let Err(error) = chrome::fingerprint(&self.source)
+            && let Err(error) = chrome::fingerprint(&chrome::current_source(&self.source).path)
         {
             return Err(self.unreadable(&error, &Coverage::Empty));
         }
         Store::open(&self.index).map_err(|err| self.store_error(&err))
+    }
+
+    fn password(&self, prompt: Prompt) -> Result<Vec<u8>, KeyError> {
+        let item = paths::keychain_item(&self.source).ok_or(KeyError::Unknown)?;
+        keychain::password(item, prompt)
     }
 
     fn unreadable(&self, error: &SourceError, coverage: &Coverage) -> String {
@@ -188,22 +207,18 @@ fn run_search(args: &Args) -> Result<ExitCode, String> {
     let mut store = context.open()?;
     let fail = |err: StoreError| context.store_error(&err);
 
-    let outcome = sync::sync(&mut store, &context.source, context.now.timestamp_millis()).map_err(fail)?;
+    let outcome = sync::sync(&mut store, &context.source, context.now.timestamp_millis(), &|| {
+        context.password(Prompt::Never)
+    })
+    .map_err(fail)?;
     let stats = store.stats().map_err(fail)?;
     if let Outcome::Failed { error, last_synced } = outcome {
-        let coverage = coverage(last_synced, &stats);
+        let coverage = coverage(&context, &store, last_synced, &stats).map_err(fail)?;
         let message = context.unreadable(&error, &coverage);
         if coverage == Coverage::Empty {
             return Err(message);
         }
         warn(&message);
-    } else if chrome::is_superseded(&context.source) {
-        let saved_at = store
-            .synced_source()
-            .map_err(fail)?
-            .map_or(0, |source| source.mtime_ns / 1_000_000);
-        let error = SourceError::Superseded(context.source.clone());
-        warn(&context.unreadable(&error, &Coverage::SavedAt(saved_at)));
     }
 
     let results = search::search(&store, &args.query, args.order).map_err(fail)?;
@@ -223,19 +238,31 @@ fn run_search(args: &Args) -> Result<ExitCode, String> {
     print(&out)
 }
 
-fn coverage(last_synced: Option<i64>, stats: &Stats) -> Coverage {
-    match (last_synced, &stats.newest) {
-        _ if stats.total == 0 => Coverage::Empty,
-        (Some(at), _) => Coverage::SyncedAt(at),
-        (None, newest) => Coverage::Newest(newest.clone().unwrap_or_default()),
+fn coverage(context: &Context, store: &Store, last_synced: Option<i64>, stats: &Stats) -> Result<Coverage, StoreError> {
+    if stats.total == 0 {
+        return Ok(Coverage::Empty);
     }
+    // The index holds an abandoned plain file. When that was last synced says nothing about how old it is.
+    let abandoned = chrome::current_source(&context.source).encrypted;
+    if let Some(synced) = store.synced_source()?
+        && abandoned
+        && synced.path == context.source.to_string_lossy()
+    {
+        return Ok(Coverage::SavedAt(synced.mtime_ns / 1_000_000));
+    }
+    Ok(match last_synced {
+        Some(at) => Coverage::SyncedAt(at),
+        None => Coverage::Newest(stats.newest.clone().unwrap_or_default()),
+    })
 }
 
 fn run_reindex(args: &Args) -> Result<ExitCode, String> {
     let context = Context::new(args)?;
     let mut store = context.open()?;
-    let outcome = sync::resync(&mut store, &context.source, context.now.timestamp_millis())
-        .map_err(|err| context.store_error(&err))?;
+    let outcome = sync::resync(&mut store, &context.source, context.now.timestamp_millis(), &|| {
+        context.password(Prompt::Never)
+    })
+    .map_err(|err| context.store_error(&err))?;
     match outcome {
         Outcome::Failed { error, .. } => Err(context.unreadable(&error, &Coverage::Empty)),
         Outcome::Synced { upserted, .. } => print(&format!("Reindexed {upserted} bookmarks.\n")),
@@ -253,17 +280,52 @@ fn run_status(args: &Args) -> Result<ExitCode, String> {
         synced_source = store.synced_source().map_err(fail)?;
         stats = store.stats().map_err(fail)?;
     }
+    let source = chrome::current_source(&context.source);
+    let readable = chrome::check_readable(&source.path).and_then(|()| match source.encrypted {
+        true => context
+            .password(Prompt::Never)
+            .map(drop)
+            .map_err(|err| source.locked_by(err)),
+        false => Ok(()),
+    });
     print(&render::status(
         &Status {
-            source: &context.source,
-            readable: chrome::check(&context.source),
+            source: &source.path,
+            readable,
             index: &context.index,
             synced_at,
-            current: synced_source.is_some() && synced_source == chrome::fingerprint(&context.source).ok(),
+            current: synced_source.is_some() && synced_source == chrome::fingerprint(&source.path).ok(),
             stats,
         },
         &context.now,
     ))
+}
+
+/// The only command that lets macOS open a dialog. A search must never wait for one, since scripts and agents run it.
+fn run_unlock(args: &Args) -> Result<ExitCode, String> {
+    let context = Context::new(args)?;
+    let source = chrome::encrypted_source(&context.source)
+        .ok_or("this browser does not encrypt its bookmarks yet, so there is nothing to unlock")?;
+    let explain = |error: SourceError| context.unreadable(&error, &Coverage::Empty);
+    let check = |prompt| chrome::read(&source, || context.password(prompt)).map(|bookmarks| bookmarks.len());
+
+    if let Ok(count) = check(Prompt::Never) {
+        return print(&format!(
+            "Already unlocked. Piglet can read {count} encrypted bookmarks.\n"
+        ));
+    }
+    if paths::keychain_item(&context.source).is_none() {
+        return Err(explain(source.locked_by(KeyError::Unknown)));
+    }
+    print(UNLOCK_NOTICE)?;
+    let count = match check(Prompt::Allowed) {
+        Err(SourceError::Locked(_)) => return Err("macOS did not give piglet access".to_owned()),
+        result => result.map_err(explain)?,
+    };
+    if check(Prompt::Never).is_err() {
+        return Err("that only worked once. Run `piglet unlock` again and choose \"Always Allow\"".to_owned());
+    }
+    print(&format!("\nUnlocked. Piglet can read {count} encrypted bookmarks.\n"))
 }
 
 /// A reader that stops early, such as `head`, is not a failure.
@@ -285,6 +347,7 @@ fn main() -> ExitCode {
         Command::Search => run_search(&args),
         Command::Status => run_status(&args),
         Command::Reindex => run_reindex(&args),
+        Command::Unlock => run_unlock(&args),
         Command::Version => print(concat!("piglet ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Help => print(&format!("{HELP}\n")),
     });

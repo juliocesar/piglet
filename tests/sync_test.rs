@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{TempDir, assert_fts_intact, file, folder, fts_count, url, write_source};
-use piglet::model::SourceError;
+use common::{PASSWORD, TempDir, assert_fts_intact, encrypt, file, folder, fts_count, url, write_source};
+use piglet::model::{KeyError, SourceError};
 use piglet::paths;
 use piglet::store::Store;
 use piglet::sync::{Outcome, resync, sync};
@@ -11,6 +11,19 @@ use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+
+/// Plain files, and files that did not change, must never lead to a password being read.
+fn no_password() -> Result<Vec<u8>, KeyError> {
+    panic!("asked for a password")
+}
+
+fn password() -> Result<Vec<u8>, KeyError> {
+    Ok(PASSWORD.to_vec())
+}
+
+fn locked() -> Result<Vec<u8>, KeyError> {
+    Err(KeyError::Locked)
+}
 
 struct Setup {
     dir: TempDir,
@@ -28,7 +41,7 @@ fn setup(content: &Value) -> Setup {
 
 impl Setup {
     fn sync(&mut self) -> Outcome {
-        sync(&mut self.store, &self.source, 1000).expect("sync")
+        sync(&mut self.store, &self.source, 1000, &no_password).expect("sync")
     }
 
     fn change(&mut self, content: &Value) -> Outcome {
@@ -98,7 +111,7 @@ fn a_blocked_file_leaves_the_index_alone() {
     write_source(&s.source, &file(vec![]));
     fs::set_permissions(&s.source, fs::Permissions::from_mode(0o000)).expect("chmod");
 
-    let outcome = sync(&mut s.store, &s.source, 2000).expect("sync");
+    let outcome = sync(&mut s.store, &s.source, 2000, &no_password).expect("sync");
     assert_eq!(
         outcome,
         Outcome::Failed {
@@ -145,7 +158,10 @@ fn resync_repairs_an_index_that_claims_to_be_current() {
         .execute_batch("UPDATE bookmarks SET name = 'Wrong' WHERE guid = 'u1'; DELETE FROM bookmarks_fts_data")
         .expect("damage");
     assert_eq!(s.sync(), Outcome::Unchanged);
-    assert_eq!(resync(&mut s.store, &s.source, 2000).expect("resync"), synced(3, 0));
+    assert_eq!(
+        resync(&mut s.store, &s.source, 2000, &no_password).expect("resync"),
+        synced(3, 0)
+    );
     assert_eq!(fts_count(&s.store, "name:pig"), 1);
     assert_fts_intact(&s.store);
 }
@@ -157,8 +173,92 @@ fn two_files_use_two_indexes() {
         let source = dir.join(name);
         write_source(&source, &file(vec![url("u1", name, "https://a.test", 1)]));
         let mut store = Store::open(&paths::index_for(dir.path(), &source)).expect("open");
-        assert_eq!(sync(&mut store, &source, 1000).expect("sync"), synced(3, 0));
+        assert_eq!(
+            sync(&mut store, &source, 1000, &no_password).expect("sync"),
+            synced(3, 0)
+        );
     }
     let store = Store::open(&paths::index_for(dir.path(), &dir.join("One"))).expect("open");
     assert_eq!((fts_count(&store, "one"), fts_count(&store, "two")), (1, 0));
+}
+
+impl Setup {
+    /// Saves only the encrypted file, as if the browser stopped updating the plain one years ago.
+    fn save_encrypted(&self, content: &Value) -> PathBuf {
+        let path = self.dir.join("EncryptedBookmarks2");
+        fs::write(&path, encrypt(&content.to_string(), PASSWORD)).expect("write");
+        path
+    }
+
+    fn sync_with(&mut self, password: &dyn Fn() -> Result<Vec<u8>, KeyError>) -> Outcome {
+        sync(&mut self.store, &self.source, 2000, password).expect("sync")
+    }
+
+    fn names(&self) -> Vec<String> {
+        let all = self.store.load().expect("load");
+        let mut names: Vec<String> = all.into_iter().filter(|b| b.url.is_some()).map(|b| b.name).collect();
+        names.sort();
+        names
+    }
+}
+
+fn pigs(names: &[&str]) -> Value {
+    file(
+        names
+            .iter()
+            .map(|name| url(name, name, "https://pig.test", 1))
+            .collect(),
+    )
+}
+
+#[test]
+fn switches_to_the_encrypted_file_without_rewriting_the_index() {
+    let mut s = setup(&pigs(&["Pig"]));
+    s.sync();
+    s.save_encrypted(&pigs(&["Pig"]));
+    assert_eq!(s.sync_with(&password), synced(0, 0), "same bookmarks");
+    s.save_encrypted(&pigs(&["Pig", "Boar"]));
+    assert_eq!(s.sync_with(&password), synced(1, 0));
+    assert_eq!(s.sync_with(&no_password), Outcome::Unchanged);
+    fs::remove_file(&s.source).expect("remove");
+    assert_eq!(s.sync_with(&no_password), Outcome::Unchanged, "plain file deleted");
+    assert_eq!(
+        resync(&mut s.store, &s.source, 3000, &password).expect("resync"),
+        synced(4, 0)
+    );
+}
+
+#[test]
+fn a_locked_file_never_brings_back_an_older_plain_one() {
+    let mut s = setup(&pigs(&["Old pig"]));
+    let encrypted = s.save_encrypted(&pigs(&["Old pig", "New pig"]));
+    s.sync_with(&password);
+    s.save_encrypted(&pigs(&["Old pig", "New pig", "Newest pig"]));
+    let outcome = s.sync_with(&locked);
+    assert_eq!(
+        outcome,
+        Outcome::Failed {
+            error: SourceError::Locked(encrypted),
+            last_synced: Some(2000)
+        }
+    );
+    assert_eq!(s.names(), ["New pig", "Old pig"]);
+    s.sync_with(&password);
+    assert_eq!(
+        s.names(),
+        ["New pig", "Newest pig", "Old pig"],
+        "catches up once unlocked"
+    );
+}
+
+#[test]
+fn a_locked_file_falls_back_to_the_plain_one_when_nothing_newer_was_indexed() {
+    let mut s = setup(&pigs(&["Old pig"]));
+    s.save_encrypted(&pigs(&["Old pig", "New pig"]));
+    for password in [&locked as &dyn Fn() -> _, &|| Err(KeyError::Unknown), &|| {
+        Ok(b"wrong".to_vec())
+    }] {
+        assert!(matches!(s.sync_with(password), Outcome::Failed { .. }));
+        assert_eq!(s.names(), ["Old pig"]);
+    }
 }

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{TempDir, file, url, write_source};
+use common::{PASSWORD, TempDir, encrypt, file, url, write_source};
 use piglet::paths;
 use rusqlite::Connection;
 use std::fs;
@@ -127,28 +127,56 @@ fn a_blocked_file_with_nothing_indexed_is_an_error() {
     }
 }
 
+/// Uses a browser piglet does not know. A known one would make the test read the real Keychain.
 #[test]
-fn warns_when_chrome_only_updates_the_encrypted_copy() {
+fn an_encrypted_file_it_cannot_open_warns_and_searches_the_plain_one() {
     let home = Home::pigs();
+    let plain = home.0.join("Bookmarks");
+    write_source(&plain, &file(vec![url("u1", "Pig facts", "https://pig.test", 1)]));
     // Saved now, while the plain file's modified time is years ago.
-    fs::write(home.source().with_file_name("EncryptedBookmarks2"), "v10").expect("write");
-    let stale = home.run(&["pig"]);
-    assert!(out(&stale).contains("Pig facts"));
-    assert!(
-        err(&stale).starts_with("warning: Chrome now keeps bookmarks in an encrypted file"),
-        "{}",
-        err(&stale)
-    );
-    assert!(err(&stale).contains("saved on Nov 14, 2023."), "{}", err(&stale));
-    assert!(out(&home.run(&["status"])).contains("Readable        no, Chrome now keeps"));
+    let encrypted = home.0.join("EncryptedBookmarks2");
+    fs::write(&encrypted, encrypt("{}", PASSWORD)).expect("write");
+    let flag = format!("--file={}", plain.display());
 
-    fs::remove_file(home.source()).expect("remove");
-    let gone = home.run(&["pig"]);
-    assert!(gone.status.success() && out(&gone).contains("Pig facts"));
+    for attempt in ["first", "again"] {
+        let output = home.run(&[&flag, "pig"]);
+        assert!(output.status.success(), "{attempt}");
+        assert!(out(&output).contains("Pig facts"), "{attempt}");
+        assert!(
+            err(&output).starts_with("warning: this browser now encrypts its bookmarks"),
+            "{}",
+            err(&output)
+        );
+        assert!(err(&output).contains("saved on Nov 14, 2023."), "{}", err(&output));
+    }
+    let status = out(&home.run(&["status", &flag]));
     assert!(
-        err(&gone).contains("Results are from the last sync on"),
+        status.contains("EncryptedBookmarks2\nReadable        no, it is encrypted\n"),
+        "{status}"
+    );
+    for args in [["unlock", &flag], ["reindex", &flag]] {
+        let output = home.run(&args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            err(&output).starts_with("error: this browser now encrypts"),
+            "{}",
+            err(&output)
+        );
+    }
+
+    fs::remove_file(&plain).expect("remove");
+    let gone = home.run(&[&flag, "pig"]);
+    assert!(gone.status.success() && out(&gone).contains("Pig facts"));
+}
+
+#[test]
+fn unlock_needs_something_to_unlock() {
+    let output = Home::pigs().run(&["unlock"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        err(&output).contains("does not encrypt its bookmarks yet"),
         "{}",
-        err(&gone)
+        err(&output)
     );
 }
 

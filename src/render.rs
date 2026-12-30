@@ -19,7 +19,7 @@ pub enum Coverage {
     SyncedAt(i64),
     /// Never synced by this version. The `date_added` of the newest bookmark says how old it is.
     Newest(String),
-    /// In sync with a file that Chrome last saved at this time, in Unix milliseconds, and no longer updates.
+    /// In sync with a file last saved at this time, in Unix milliseconds, that the browser no longer updates.
     SavedAt(i64),
     Empty,
 }
@@ -75,7 +75,8 @@ where
     let readable = match &status.readable {
         Ok(()) => "yes".to_owned(),
         Err(SourceError::Blocked(_)) => "no, macOS is blocking it".to_owned(),
-        Err(SourceError::Superseded(_)) => "no, Chrome now keeps bookmarks in an encrypted file only".to_owned(),
+        Err(SourceError::Locked(_)) => "no, it is encrypted and locked".to_owned(),
+        Err(SourceError::Unsupported(_)) => "no, it is encrypted".to_owned(),
         Err(SourceError::Missing(_)) => "no, there is no such file".to_owned(),
         Err(err) => format!("no, {err}"),
     };
@@ -117,8 +118,11 @@ where
     };
     let problem = match error {
         SourceError::Blocked(_) => "macOS is blocking piglet from reading Chrome's bookmarks".to_owned(),
-        SourceError::Superseded(_) => {
-            "Chrome now keeps bookmarks in an encrypted file that piglet cannot read".to_owned()
+        SourceError::Locked(_) => {
+            "your browser now encrypts its bookmarks, and piglet is not allowed to decrypt them".to_owned()
+        }
+        SourceError::Unsupported(_) => {
+            "this browser now encrypts its bookmarks, and piglet cannot decrypt them".to_owned()
         }
         other => other.to_string(),
     };
@@ -150,7 +154,11 @@ fn help(error: &SourceError) -> Option<&'static str> {
              in System Settings > Privacy & Security > Full Disk Access, then restart it.",
         ),
         SourceError::Missing(_) => Some("For another Chrome profile or browser, pass its file with --file <path>."),
-        SourceError::Superseded(_) | SourceError::Invalid(..) | SourceError::Io(..) => None,
+        SourceError::Locked(_) => {
+            Some("Run `piglet unlock` to allow it. macOS asks for this again after each upgrade of piglet.")
+        }
+        SourceError::Unsupported(_) => Some("It can do so for Chrome, Chromium and Brave."),
+        SourceError::Undecryptable(_) | SourceError::Invalid(..) | SourceError::Io(..) => None,
     }
 }
 

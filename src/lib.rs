@@ -3,6 +3,7 @@
 pub mod chrome;
 pub mod decrypt;
 pub mod diff;
+pub mod keychain;
 pub mod model;
 pub mod paths;
 pub mod render;

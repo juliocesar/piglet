@@ -89,14 +89,27 @@ pub struct Stats {
     pub newest: Option<String>,
 }
 
+/// Why the password for an encrypted file is not available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyError {
+    /// The OS has not allowed piglet to read it.
+    Locked,
+    /// There is none for this browser, or piglet does not know its name.
+    Unknown,
+}
+
 /// Why a Bookmarks file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
     Missing(PathBuf),
     /// The OS refused access. On macOS this is usually the missing Full Disk Access permission.
     Blocked(PathBuf),
-    /// Chrome keeps its bookmarks in an encrypted file instead, and has deleted this one or stopped updating it.
-    Superseded(PathBuf),
+    /// Encrypted, and the OS has not allowed piglet to read the password yet.
+    Locked(PathBuf),
+    /// Encrypted by a browser whose password piglet does not know how to find.
+    Unsupported(PathBuf),
+    /// Encrypted, and the password does not open it.
+    Undecryptable(PathBuf),
     Invalid(PathBuf, String),
     Io(PathBuf, String),
 }
@@ -106,7 +119,9 @@ impl fmt::Display for SourceError {
         match self {
             SourceError::Missing(path) => write!(f, "no bookmarks file at {}", path.display()),
             SourceError::Blocked(path) => write!(f, "not allowed to read {}", path.display()),
-            SourceError::Superseded(path) => write!(f, "Chrome no longer updates {}", path.display()),
+            SourceError::Locked(path) => write!(f, "not allowed to decrypt {}", path.display()),
+            SourceError::Unsupported(path) => write!(f, "no known password for {}", path.display()),
+            SourceError::Undecryptable(path) => write!(f, "could not decrypt {}", path.display()),
             SourceError::Invalid(path, why) => write!(f, "{} is not a Chrome bookmarks file: {why}", path.display()),
             SourceError::Io(path, why) => write!(f, "could not read {}: {why}", path.display()),
         }

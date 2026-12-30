@@ -1,48 +1,75 @@
 # 🐷 Piglet
 
-A tiny pig that watches your Chrome bookmarks and lets you grep them.
+A tiny pig that lets you grep your Chrome bookmarks.
 
-Piglet runs quietly in the background, watches Chrome's `Bookmarks` file, keeps a
-local SQLite FTS5 index in sync, and gives you instant full-text and fuzzy search
-over every bookmark from the terminal. Zero cloud, all local.
+Piglet keeps a local SQLite FTS5 index of Chrome's `Bookmarks` file and gives you
+instant full-text search over every bookmark from the terminal. Each search first picks
+up whatever changed in Chrome since the last one, so nothing has to run in the
+background. Zero cloud, all local, one small Rust binary.
 
 ## Why
 
 Browser bookmark UIs are bad at search. If you have thousands of bookmarks, finding
 the one you saved months ago is hopeless. Piglet makes them queryable in
-milliseconds, with fuzzy matching so a typo still finds what you meant.
+milliseconds, and when nothing matches it looks for near misses, so a typo still finds
+what you meant.
 
 ## Requirements
 
 - macOS
-- Google Chrome
-- Node >= 24
-
-> Piglet depends on `better-sqlite3`, a native module. On install, npm pulls a
-> prebuilt binary when one exists; otherwise it compiles via node-gyp, which needs
-> the Xcode Command Line Tools (`xcode-select --install`). If you install with pnpm,
-> you may need to approve the native build once with `pnpm approve-builds -g`. npm
-> is the simplest path.
+- Google Chrome, or another Chromium browser through `--file`
+- Permission for your terminal to read Chrome's files (see [below](#let-your-terminal-read-the-bookmarks))
 
 ## Install
 
+With Homebrew:
+
 ```sh
-npm i -g @julio_ody/piglet
-# or
-pnpm add -g @julio_ody/piglet
+brew install juliocesar/tap/piglet
 ```
 
-(The command is `piglet`; the package is scoped because the bare `piglet` name was taken on npm.)
+Or with the install script, which downloads the latest release, checks it against the
+release's `checksums.txt` and puts it in `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/juliocesar/piglet/main/install.sh | sh
+```
+
+Set `PIGLET_INSTALL_DIR` to install somewhere else, or `PIGLET_VERSION` (such as
+`v0.2.0`) to pick a release.
+
+Or from source, which needs [rustup](https://rustup.rs) and the Xcode Command Line Tools:
+
+```sh
+git clone https://github.com/juliocesar/piglet.git
+cd piglet
+cargo install --path . --locked
+```
+
+## Let your terminal read the bookmarks
+
+macOS protects other apps' files, Chrome's included. If piglet prints a warning that
+macOS is blocking it, allow your terminal app in **System Settings > Privacy & Security >
+Full Disk Access**, then restart the terminal. If your sessions are hosted by another
+app, such as a terminal multiplexer with its own app bundle, that is the one to allow.
+
+**Full Disk Access applies to everything you run in that terminal, not only to piglet.**
+Every command, script and coding agent started there will be able to read your protected
+files, such as mail, messages and browser data.
+
+Without it, piglet still searches what it indexed before and tells you how old that is.
 
 ## Quick start
 
 ```sh
 piglet react                      # full-text search
-piglet "github typescript"        # multi-term
-piglet reakt                      # fuzzy: still finds "react"
-piglet --by-relevance postgres    # rank by FTS relevance instead of date
-piglet reindex                    # rebuild the index from the live file
-piglet status                     # is the watcher running? how many indexed?
+piglet github typescript          # every word must match
+piglet open-source                # finds "open-source" and "open source"
+piglet reakt                      # no exact match, so it shows "react"
+piglet --by-relevance postgres    # best match first instead of newest last
+piglet status                     # which file, is it readable, how many indexed?
+piglet reindex                    # rebuild the index from scratch
+piglet search status              # search for a word that is also a command
 ```
 
 Results are line-oriented and easy to read (and to pipe):
@@ -54,18 +81,25 @@ Results are line-oriented and easy to read (and to pipe):
 ```
 
 Each hit shows the bookmark name, its URL, the parent folder, and when you added it.
-Matched terms are highlighted.
+In a terminal, matches are highlighted. Set `NO_COLOR` to turn that off. Case and accents
+do not matter.
 
-## Run it in the background
+## Other profiles and browsers
+
+Piglet reads Chrome's default profile. Point it at any other Chromium `Bookmarks` file
+with `--file`. Each file gets an index of its own.
 
 ```sh
-piglet install      # registers a macOS LaunchAgent, starts now and at login
-piglet uninstall    # remove it
+piglet --file ~/Library/Application\ Support/Google/Chrome/Profile\ 1/Bookmarks react
+piglet --file ~/Library/Application\ Support/BraveSoftware/Brave-Browser/Default/Bookmarks react
 ```
 
-The watcher keeps the index live as you add and remove bookmarks in Chrome, and
-appends a change log to `~/Library/Logs/Piglet/changes.log`. Re-run `piglet install`
-after upgrading piglet so the agent points at the new version.
+## Encrypted bookmarks
+
+Chrome is moving bookmarks to an encrypted file, `EncryptedBookmarks2`, which piglet
+cannot read. Versions that write both files work as normal. Once your browser only
+updates the encrypted one, piglet keeps searching what it has and warns you that newer
+bookmarks are missing.
 
 ## Why a CLI is LLM-friendly
 
@@ -79,7 +113,7 @@ coding agents and LLM tools already know how to drive.
 - **Plain-text in, plain-text out.** Results are line-oriented stdout that an LLM
   parses trivially and that pipes into `grep`, `head`, `fzf`, or anything else. The
   model can compose Piglet with the rest of the shell.
-- **Stateless and fast.** Each query is a single synchronous SQLite read. An agent
+- **Fast, with nothing to keep running.** Each query is one short process. An agent
   can fire many `piglet` calls in a loop while researching, with no session state to
   manage.
 - **Local and private.** The index lives on-device, so an agent can search your
@@ -94,9 +128,22 @@ surface for an LLM, not a GUI a model cannot click.
 
 | What | Where |
 |------|-------|
-| Index (SQLite) | `~/Library/Application Support/Piglet/bookmarks.db` |
-| Change log | `~/Library/Logs/Piglet/changes.log` |
-| Watcher stdout/stderr | `~/Library/Logs/Piglet/{stdout,stderr}.log` |
+| Index for Chrome's default profile | `~/Library/Application Support/Piglet/bookmarks.db` |
+| Index for a `--file` | `~/Library/Application Support/Piglet/bookmarks-<hash>.db` |
+
+Indexes only hold copies of what is in the bookmarks files, so they are safe to delete.
+
+## Upgrading from 0.1
+
+Version 0.1 was a Node package with a background watcher. The new version picks up its
+index and does not need the watcher, so remove that by hand:
+
+```sh
+launchctl bootout gui/$(id -u)/com.juliocesar.piglet
+rm ~/Library/LaunchAgents/com.juliocesar.piglet.plist
+```
+
+Its logs in `~/Library/Logs/Piglet/` are no longer written, and you can delete them.
 
 ## License
 

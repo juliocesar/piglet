@@ -104,3 +104,17 @@ pub fn assert_fts_intact(store: &Store) {
         .execute_batch("INSERT INTO bookmarks_fts(bookmarks_fts, rank) VALUES('integrity-check', 1)")
         .expect("fts integrity check");
 }
+
+pub const PASSWORD: &[u8] = b"oink oink";
+
+/// Encrypts the way a Chromium browser does.
+pub fn encrypt(content: &str, password: &[u8]) -> Vec<u8> {
+    use cbc::cipher::block_padding::Pkcs7;
+    use cbc::cipher::{BlockModeEncrypt, KeyIvInit};
+
+    let mut key = [0; 16];
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", 1003, &mut key);
+    let body = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
+        .encrypt_padded_vec::<Pkcs7>(content.as_bytes());
+    [b"v10".as_slice(), &body].concat()
+}

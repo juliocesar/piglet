@@ -91,15 +91,15 @@ with `--file`. Each file gets an index of its own.
 
 ```sh
 piglet --file ~/Library/Application\ Support/Google/Chrome/Profile\ 1/Bookmarks react
-piglet --file ~/Library/Application\ Support/BraveSoftware/Brave-Browser/Default/Bookmarks react
+piglet --file ~/Library/Application\ Support/Chromium/Default/Bookmarks react
 ```
 
 ## Encrypted bookmarks
 
-Chrome is moving bookmarks to an encrypted file, `EncryptedBookmarks2`, which piglet
-cannot read. Versions that write both files work as normal. Once your browser only
-updates the encrypted one, piglet keeps searching what it has and warns you that newer
-bookmarks are missing.
+Chromium browsers are moving bookmarks to an encrypted file, `EncryptedBookmarks2`, which
+piglet cannot read. Versions that write both files work as normal, and Chrome 159 is one
+of them. Once a browser only updates the encrypted one, as recent versions of Brave do,
+piglet keeps searching what it has and warns you that newer bookmarks are missing.
 
 ## Why a CLI is LLM-friendly
 

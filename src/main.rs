@@ -26,7 +26,7 @@ Usage:
 Options:
   --by-date                    Newest last (default)
   --by-relevance               Best match first
-  --file <path>                Read another Bookmarks file, such as another profile's or Brave's
+  --file <path>                Read another Bookmarks file, such as another profile's
   --db <path>                  Use this index file
   -v, --version                Print the version
   -h, --help                   Print this help

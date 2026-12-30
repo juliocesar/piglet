@@ -5,26 +5,44 @@ use crate::text::{allowed_distance, edit_distance, fold, folded_words, word_span
 use std::cmp::Reverse;
 
 struct QueryWord {
-    text: String,
     chars: Vec<char>,
     allowed: usize,
 }
 
 impl QueryWord {
-    fn new(text: String) -> QueryWord {
+    fn new(text: &str) -> QueryWord {
         let chars: Vec<char> = text.chars().collect();
         let allowed = allowed_distance(chars.len());
-        QueryWord { text, chars, allowed }
+        QueryWord { chars, allowed }
     }
 
-    /// Edits needed to reach `word`, when few enough. `buffer` is reused between calls to save allocations.
-    fn distance(&self, word: &str, buffer: &mut Vec<char>) -> Option<usize> {
-        buffer.clear();
-        buffer.extend(word.chars());
-        if buffer.len().abs_diff(self.chars.len()) > self.allowed {
+    /// Edits needed to reach a folded word, when few enough.
+    fn distance(&self, word: &[char]) -> Option<usize> {
+        if word.len().abs_diff(self.chars.len()) > self.allowed {
             return None;
         }
-        Some(edit_distance(&self.chars, buffer)).filter(|distance| *distance <= self.allowed)
+        Some(edit_distance(&self.chars, word)).filter(|distance| *distance <= self.allowed)
+    }
+
+    /// Like `distance`, but words too short to allow edits match inside longer ones.
+    fn score(&self, word: &[char]) -> Option<usize> {
+        if self.allowed == 0 {
+            return word
+                .windows(self.chars.len())
+                .any(|part| part == self.chars)
+                .then_some(0);
+        }
+        self.distance(word)
+    }
+}
+
+/// Folds a word into `buffer`, which is reused because a search goes through every word in the index.
+fn fold_into(word: &str, buffer: &mut Vec<char>) {
+    buffer.clear();
+    if word.is_ascii() {
+        buffer.extend(word.bytes().map(|byte| char::from(byte.to_ascii_lowercase())));
+    } else {
+        buffer.extend(fold(word).chars());
     }
 }
 
@@ -33,7 +51,7 @@ pub fn find(bookmarks: &[Bookmark], terms: &[&str], limit: usize) -> Vec<Hit> {
     let words: Vec<QueryWord> = terms
         .iter()
         .flat_map(|term| folded_words(term))
-        .map(QueryWord::new)
+        .map(|word| QueryWord::new(&word))
         .collect();
     if words.is_empty() {
         return Vec::new();
@@ -60,34 +78,29 @@ pub fn find(bookmarks: &[Bookmark], terms: &[&str], limit: usize) -> Vec<Hit> {
 
 /// Total edits over all query words, or `None` when one of them matches nothing.
 fn score(bookmark: &Bookmark, words: &[QueryWord], buffer: &mut Vec<char>) -> Option<usize> {
-    let text = fold(&format!(
-        "{} {} {}",
-        bookmark.name,
-        bookmark.url.as_deref().unwrap_or_default(),
-        bookmark.path
-    ));
-    let candidates = word_spans(&text);
-    let mut total = 0;
-    for word in words {
-        total += if word.allowed == 0 {
-            // Too short to allow edits, so match it anywhere instead.
-            text.contains(&word.text).then_some(0)?
-        } else {
-            candidates
-                .iter()
-                .filter_map(|span| word.distance(&text[span.clone()], buffer))
-                .min()?
-        };
+    let mut best: Vec<Option<usize>> = vec![None; words.len()];
+    // A path ends with the bookmark's own name, which would only be scanned twice.
+    let folder = bookmark.path.strip_suffix(&bookmark.name).unwrap_or(&bookmark.path);
+    let texts = [Some(bookmark.name.as_str()), bookmark.url.as_deref(), Some(folder)];
+    for text in texts.into_iter().flatten() {
+        for span in word_spans(text) {
+            fold_into(&text[span], buffer);
+            for (word, best) in words.iter().zip(&mut best) {
+                if let Some(score) = word.score(buffer) {
+                    *best = Some(best.map_or(score, |best| best.min(score)));
+                }
+            }
+        }
     }
-    Some(total)
+    best.into_iter().sum()
 }
 
 fn mark(text: &str, words: &[QueryWord], buffer: &mut Vec<char>) -> String {
     let mut marked = String::with_capacity(text.len() + 8);
     let mut done = 0;
     for span in word_spans(text) {
-        let folded = fold(&text[span.clone()]);
-        if words.iter().any(|word| word.distance(&folded, buffer).is_some()) {
+        fold_into(&text[span.clone()], buffer);
+        if words.iter().any(|word| word.distance(buffer).is_some()) {
             marked.push_str(&text[done..span.start]);
             marked.push(MARK_START);
             marked.push_str(&text[span.clone()]);

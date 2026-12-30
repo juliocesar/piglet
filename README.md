@@ -69,6 +69,7 @@ piglet reakt                      # no exact match, so it shows "react"
 piglet --by-relevance postgres    # best match first instead of newest last
 piglet status                     # which file, is it readable, how many indexed?
 piglet reindex                    # rebuild the index from scratch
+piglet unlock                     # let piglet decrypt bookmarks, when it asks for it
 piglet search status              # search for a word that is also a command
 ```
 
@@ -91,15 +92,36 @@ with `--file`. Each file gets an index of its own.
 
 ```sh
 piglet --file ~/Library/Application\ Support/Google/Chrome/Profile\ 1/Bookmarks react
-piglet --file ~/Library/Application\ Support/Chromium/Default/Bookmarks react
+piglet --file ~/Library/Application\ Support/BraveSoftware/Brave-Browser/Default/Bookmarks react
 ```
 
 ## Encrypted bookmarks
 
-Chromium browsers are moving bookmarks to an encrypted file, `EncryptedBookmarks2`, which
-piglet cannot read. Versions that write both files work as normal, and Chrome 159 is one
-of them. Once a browser only updates the encrypted one, as recent versions of Brave do,
-piglet keeps searching what it has and warns you that newer bookmarks are missing.
+Chromium browsers are moving bookmarks to an encrypted file. Chrome 159 still writes the
+plain one too, and piglet uses that for as long as the browser updates it. Once it stops,
+as Brave already has, piglet tells you to run this once:
+
+```sh
+piglet unlock
+```
+
+macOS asks whether piglet may read the browser's storage password from your Keychain.
+Enter your login password and choose **Always Allow**, because **Allow** only works once.
+
+**That password also protects the logins and cookies saved in the browser.** Piglet only
+uses it to decrypt the bookmarks, and never prints or stores it. What it decrypts goes into
+the same local index as before, which is not encrypted.
+
+- Only `piglet unlock` opens that dialog. A search never does, so scripts and agents do not
+  get stuck on it. While locked, searches use what was indexed before and print a warning.
+- macOS remembers the exact build you approved, so run `piglet unlock` again after an
+  upgrade.
+- To take the permission back, open Keychain Access, find `Chrome Safe Storage`, and remove
+  piglet under Access Control.
+- This works for Chrome, Chromium and Brave, with `--file` for all but Chrome's default
+  profile. For any other browser, piglet can only read the plain file.
+- Bookmarks that Chrome keeps in a separate account file (`AccountBookmarks`) are not
+  searched.
 
 ## Why a CLI is LLM-friendly
 
